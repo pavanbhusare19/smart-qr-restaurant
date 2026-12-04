@@ -20,6 +20,14 @@ Then open http://localhost:3000 (home page). It has links to:
 - Kitchen display: http://localhost:3000/kitchen.html
 - Owner dashboard: http://localhost:3000/dashboard.html
 
+Kitchen and dashboard need the staff password. Set it before starting the server. On Windows PowerShell:
+
+```powershell
+$env:OWNER_PASSWORD="choose-a-password"; npm start
+```
+
+If `OWNER_PASSWORD` is not set, the server prints a temporary password in the terminal each time it starts.
+
 Open them in different windows or browsers to see the live sync. Orders placed on a phone show on the kitchen screen at once.
 
 ## Project layout
@@ -71,11 +79,13 @@ Main endpoints:
 4. Set **Root Directory** to `backend`, **Build Command** to `npm install`, and **Start Command** to `npm start`.
 5. Create the service. Render gives you a public link. That one link serves the home page, the customer page, the kitchen and the dashboard.
 
+**Set the staff password.** In the Render service, open **Environment → Add Environment Variable**. Set the key to `OWNER_PASSWORD` and the value to the password you want staff to use. Save. Render restarts the service with it. Without this variable, the password is a random one printed in the Render logs.
+
 Note: on Render's free plan the disk is erased when the service restarts, so orders are lost. Use a paid plan with a persistent disk, or move storage to a database (next step below).
 
 ## Not built yet
 
-- **Owner login.** Anyone with the dashboard link can change prices and orders. Also the reset endpoint is open. Remove it or protect it before going live.
+- **Individual staff accounts.** Login uses one shared password (`OWNER_PASSWORD`). Separate logins and roles for each staff member come later.
 - **Real payments.** "Online" is marked paid immediately. Plan: Razorpay or UPI.
 - **WhatsApp.** Alerts show in the dashboard only. Plan: WhatsApp Business API.
 - **Database.** Data is in a JSON file. Plan: PostgreSQL (for example Neon or Supabase).

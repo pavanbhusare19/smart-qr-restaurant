@@ -8,6 +8,7 @@
 const express = require('express');
 const http = require('http');
 const path = require('path');
+const crypto = require('crypto');
 const { Server } = require('socket.io');
 const db = require('./db');
 
@@ -20,6 +21,38 @@ const STATUSES = ['new', 'preparing', 'ready', 'served'];
 
 const app = express();
 app.use(express.json({ limit: '100kb' }));
+app.set('trust proxy', 1);   // Render sits behind a proxy, so req.secure works
+
+// ---------- owner / staff login ----------
+// Password comes from OWNER_PASSWORD. If it is not set, a random one is printed in the logs.
+const OWNER_PASSWORD = process.env.OWNER_PASSWORD || crypto.randomBytes(9).toString('base64url');
+if (!process.env.OWNER_PASSWORD) console.log('OWNER_PASSWORD not set. Temporary password: ' + OWNER_PASSWORD);
+const SECRET = crypto.randomBytes(32);       // signs login tokens; changes on every restart
+const SESSION_MS = 12 * 60 * 60 * 1000;
+const COOKIE = 'owner_session';
+const attempts = {};                          // ip -> { count, until }
+
+function sha(s) { return crypto.createHash('sha256').update(String(s)).digest(); }
+function sign(payload) { return crypto.createHmac('sha256', SECRET).update(payload).digest('hex'); }
+function makeToken() { const exp = String(Date.now() + SESSION_MS); return exp + '.' + sign(exp); }
+function validToken(t) {
+  const parts = String(t || '').split('.');
+  if (parts.length !== 2) return false;
+  const exp = parts[0];
+  const sig = parts[1];
+  const good = sign(exp);
+  if (sig.length !== good.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(good))) return false;
+  return Number(exp) > Date.now();
+}
+function readCookie(req, name) {
+  const found = (req.headers.cookie || '').split(';').map(function (s) { return s.trim(); })
+    .find(function (s) { return s.startsWith(name + '='); });
+  return found ? decodeURIComponent(found.slice(name.length + 1)) : '';
+}
+function requireOwner(req, res, next) {
+  if (validToken(readCookie(req, COOKIE))) return next();
+  res.status(401).json({ error: 'Owner login required' });
+}
 
 const server = http.createServer(app);
 const io = new Server(server);
@@ -67,6 +100,34 @@ app.use('/js', express.static(path.join(ROOT, 'js')));
 
 // ---------- API ----------
 
+// Login, logout and session check.
+app.post('/api/auth/login', function (req, res) {
+  const ip = req.ip;
+  const a = attempts[ip] || { count: 0, until: 0 };
+  if (a.until > Date.now()) return res.status(429).json({ error: 'Too many attempts. Try again in 15 minutes.' });
+  const given = typeof req.body.password === 'string' ? req.body.password : '';
+  if (given && crypto.timingSafeEqual(sha(given), sha(OWNER_PASSWORD))) {
+    delete attempts[ip];
+    const secure = req.secure ? '; Secure' : '';
+    res.setHeader('Set-Cookie', COOKIE + '=' + makeToken() + '; HttpOnly; Path=/; SameSite=Lax; Max-Age=' + (SESSION_MS / 1000) + secure);
+    return res.json({ ok: true });
+  }
+  a.count += 1;
+  if (a.count >= 5) { a.count = 0; a.until = Date.now() + 15 * 60 * 1000; }
+  attempts[ip] = a;
+  res.status(401).json({ error: 'Wrong password' });
+});
+
+app.post('/api/auth/logout', function (req, res) {
+  res.setHeader('Set-Cookie', COOKIE + '=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0');
+  res.json({ ok: true });
+});
+
+app.get('/api/auth/me', function (req, res) {
+  if (validToken(readCookie(req, COOKIE))) return res.json({ ok: true });
+  res.status(401).json({ error: 'Not logged in' });
+});
+
 app.get('/api/state', function (req, res) { res.json(st()); });
 
 // Create an order from a customer's cart.
@@ -112,7 +173,7 @@ app.post('/api/orders', function (req, res) {
 });
 
 // Kitchen / owner moves an order through its statuses.
-app.patch('/api/orders/:id', function (req, res) {
+app.patch('/api/orders/:id', requireOwner, function (req, res) {
   const o = st().orders.find(function (x) { return x.id === Number(req.params.id); });
   if (!o) return res.status(404).json({ error: 'Order not found' });
   if (!STATUSES.includes(req.body.status)) return bad(res, 'Invalid status');
@@ -121,7 +182,7 @@ app.patch('/api/orders/:id', function (req, res) {
 });
 
 // Owner marks a single order as paid (cash or counter payments).
-app.post('/api/orders/:id/paid', function (req, res) {
+app.post('/api/orders/:id/paid', requireOwner, function (req, res) {
   const o = st().orders.find(function (x) { return x.id === Number(req.params.id); });
   if (!o) return res.status(404).json({ error: 'Order not found' });
   o.paid = true;
@@ -158,7 +219,7 @@ app.post('/api/requests', function (req, res) {
   commit(res, r);
 });
 
-app.patch('/api/requests/:id', function (req, res) {
+app.patch('/api/requests/:id', requireOwner, function (req, res) {
   const r = st().requests.find(function (x) { return x.id === Number(req.params.id); });
   if (!r) return res.status(404).json({ error: 'Request not found' });
   r.done = true;
@@ -176,7 +237,7 @@ app.post('/api/reviews', function (req, res) {
 });
 
 // Owner edits price, stock or availability.
-app.patch('/api/menu/:id', function (req, res) {
+app.patch('/api/menu/:id', requireOwner, function (req, res) {
   const m = st().menu.find(function (x) { return x.id === req.params.id; });
   if (!m) return res.status(404).json({ error: 'Menu item not found' });
   const b = req.body;
@@ -197,13 +258,13 @@ app.patch('/api/menu/:id', function (req, res) {
   commit(res, m);
 });
 
-app.delete('/api/alerts/:id', function (req, res) {
+app.delete('/api/alerts/:id', requireOwner, function (req, res) {
   st().alerts = st().alerts.filter(function (a) { return a.id !== Number(req.params.id); });
   commit(res);
 });
 
 // Demo only: restore sample data. Remove or protect this before going live.
-app.post('/api/admin/reset', function (req, res) {
+app.post('/api/admin/reset', requireOwner, function (req, res) {
   db.reset();
   commit(res);
 });

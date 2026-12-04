@@ -10,6 +10,7 @@
   var STATUSES = ['new', 'preparing', 'ready', 'served'];
   var NAV = [['overview', 'Overview'], ['orders', 'Orders'], ['menu', 'Menu & Prices'], ['tables', 'Tables & QR'], ['sales', 'Sales']];
   var sec = 'overview';
+  var authed = false;
   var baseUrl = location.href.replace(/[^/]*$/, '');
   var lastAlertId = (S.get().alerts[0] || {}).id;
 
@@ -153,13 +154,14 @@
   // ---------- render ----------
 
   function render() {
+    if (!authed) return;
     var nav = NAV.map(function (n) {
       return '<a href="#" data-act="sec" data-s="' + n[0] + '" class="' + (n[0] === sec ? 'on' : '') + '">' + n[1] + '</a>';
     }).join('');
     app.innerHTML =
       '<div class="topbar"><div class="brand"><div class="brand-mark">📊</div><div>' + esc(S.get().restaurant.name) + '</div></div>' +
       '<div class="row" style="gap:12px"><span class="pill">Owner Dashboard</span><span class="live">Live</span>' +
-      '<button class="btn ghost" data-act="reset">Reset demo</button></div></div>' +
+      '<button class="btn ghost" data-act="logout">Log out</button><button class="btn ghost" data-act="reset">Reset demo</button></div></div>' +
       '<div class="dash"><aside class="sidebar">' + nav + '</aside><section>' + views[sec]() + '</section></div>';
     renderQRs();
     checkNewAlert();
@@ -212,6 +214,7 @@
       return;
     }
     if (a === 'csv') return downloadCsv();
+    if (a === 'logout') return SQRAuth.logout();
     if (a === 'reset') {
       if (confirm('Reset all demo orders, requests, reviews and menu changes?')) { S.reset(); toast('Demo', 'Data reset'); }
     }
@@ -235,5 +238,5 @@
 
   window.addEventListener('sqr:error', function (e) { toast('Error', e.detail); });
   window.addEventListener('sqr:change', render);
-  render();
+  SQRAuth.gate(app, function () { authed = true; render(); });
 })();

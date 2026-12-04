@@ -8,6 +8,7 @@
   var board = document.getElementById('board');
   var servedEl = document.getElementById('served');
   var LATE_MS = 15 * 60 * 1000;
+  var authed = false;
 
   // [status, column title, button label, next status]
   var COLS = [
@@ -39,6 +40,7 @@
   }
 
   function render() {
+    if (!authed) return;
     var all = S.get().orders;
     var active = all.filter(function (o) { return o.status !== 'served'; })
       .sort(function (a, b) { return a.createdAt - b.createdAt; });
@@ -70,5 +72,6 @@
   window.addEventListener('sqr:error', function (e) { alert(e.detail); });
   window.addEventListener('sqr:change', render);
   setInterval(tick, 1000);
-  render();
+  document.getElementById('logout').addEventListener('click', function () { SQRAuth.logout(); });
+  SQRAuth.gate(board, function () { authed = true; render(); });
 })();
