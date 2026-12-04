@@ -73,5 +73,5 @@
   window.addEventListener('sqr:change', render);
   setInterval(tick, 1000);
   document.getElementById('logout').addEventListener('click', function () { SQRAuth.logout(); });
-  SQRAuth.gate(board, function () { authed = true; render(); });
+  SQRAuth.gate(board, function () { authed = true; S.load(); render(); });
 })();

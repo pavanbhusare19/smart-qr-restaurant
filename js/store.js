@@ -1,14 +1,19 @@
 /*
- * Frontend data layer, backed by the Node server (see backend/server.js).
- *  - Reads come from a local copy of the state (SQR.get()), kept fresh by Socket.IO
- *    with a slow poll as a fallback.
- *  - Writes are REST calls. They return a promise (the new object, or null on error).
- *    Errors are also broadcast as 'sqr:error' so pages can show a message.
+ * Frontend data layer, backed by the Node server.
+ *  - Staff pages (window.SQR_MODE = 'staff') load everything from /api/staff/state (login needed).
+ *  - Customer pages load the menu from /api/state and only their own table from /api/table/:n/state.
+ *  - When anything changes the server sends 'changed', and every page reloads its own data.
+ *  - Writes return a promise (the saved object, or null on error). Errors fire 'sqr:error'.
  */
 (function () {
   var TAX_RATE = 0.05;
   var LOW_STOCK = 4;
   var LATE_AFTER_MS = 3 * 60 * 1000;
+  var STAFF = window.SQR_MODE === 'staff';
+  var TABLE = (function () {
+    var n = parseInt(new URLSearchParams(location.search).get('table'), 10);
+    return n >= 1 && n <= 12 ? n : 5;
+  })();
   var EMPTY = {
     restaurant: { name: '' }, wifi: { name: '', password: '' },
     tables: [], menu: [], orders: [], requests: [], reviews: [], alerts: []
@@ -20,7 +25,7 @@
   function notify() { window.dispatchEvent(new CustomEvent('sqr:change')); }
   function fail(msg) { window.dispatchEvent(new CustomEvent('sqr:error', { detail: msg })); }
 
-  // Accept new state only if it actually changed, so pages don't re-render needlessly.
+  // Accept new data only if it changed, so pages don't re-render needlessly.
   function setState(s) {
     var json = JSON.stringify(s);
     if (json === lastJson) return;
@@ -43,7 +48,15 @@
     });
   }
 
-  // Run a write, refresh state afterwards, and turn errors into 'sqr:error' events.
+  function load() {
+    var p = STAFF
+      ? request('GET', '/api/staff/state')
+      : Promise.all([request('GET', '/api/state'), request('GET', '/api/table/' + TABLE + '/state')])
+          .then(function (r) { return Object.assign({ reviews: [], alerts: [] }, r[0], r[1]); });
+    return p.then(setState).catch(function () { /* offline or not logged in: keep what we have */ });
+  }
+
+  // Run a write, reload afterwards, and turn errors into 'sqr:error' events.
   function write(method, url, body) {
     return request(method, url, body).then(function (data) {
       load();
@@ -54,17 +67,13 @@
     });
   }
 
-  function load() {
-    return request('GET', '/api/state').then(setState).catch(function () { /* offline: keep last state */ });
-  }
-
   function totals(items) {
     var subtotal = items.reduce(function (s, it) { return s + it.price * it.qty; }, 0);
     var tax = Math.round(subtotal * TAX_RATE);
     return { subtotal: subtotal, tax: tax, total: subtotal + tax };
   }
 
-  var api = {
+  window.SQR = {
     TAX_RATE: TAX_RATE,
     LOW_STOCK: LOW_STOCK,
     LATE_AFTER_MS: LATE_AFTER_MS,
@@ -109,14 +118,12 @@
     }
   };
 
-  window.SQR = api;
-
-  // Live updates: the server pushes the full state after every change.
+  // Live signal from the server: something changed, so reload our own data.
   if (typeof io === 'function') {
     var socket = io();
-    socket.on('state', setState);
+    socket.on('changed', load);
+    socket.on('connect', load);   // catch up after a dropped connection
   }
-  // Fallback poll, in case the socket drops (for example when the server restarts).
-  setInterval(load, 10000);
+  setInterval(load, 10000);       // fallback poll
   load();
 })();

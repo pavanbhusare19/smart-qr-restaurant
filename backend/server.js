@@ -84,7 +84,7 @@ function pad(n) { return String(n).padStart(2, '0'); }
 // Save, then send the full state to every connected page.
 function commit(res, body) {
   return db.save().then(function () {
-    io.emit('state', st());
+    io.emit('changed');   // pages reload their own data when they hear this
     res.json(body === undefined ? { ok: true } : body);
   }).catch(function (err) {
     console.error('Save failed:', err.message);
@@ -132,7 +132,24 @@ app.get('/api/auth/me', function (req, res) {
   res.status(401).json({ error: 'Not logged in' });
 });
 
-app.get('/api/state', function (req, res) { res.json(st()); });
+// Public: menu, tables, WiFi and restaurant details. No customer data.
+app.get('/api/state', function (req, res) {
+  const s = st();
+  res.json({ restaurant: s.restaurant, wifi: s.wifi, tables: s.tables, menu: s.menu });
+});
+
+// Public: orders and service requests for one table only (what that guest's phone needs).
+app.get('/api/table/:table/state', function (req, res) {
+  const table = intIn(req.params.table, 1, st().tables.length);
+  if (!table) return res.status(404).json({ error: 'Unknown table' });
+  res.json({
+    orders: st().orders.filter(function (o) { return o.table === table; }),
+    requests: st().requests.filter(function (r) { return r.table === table; })
+  });
+});
+
+// Staff only: everything, including all tables, alerts and reviews.
+app.get('/api/staff/state', requireOwner, function (req, res) { res.json(st()); });
 
 // Create an order from a customer's cart.
 app.post('/api/orders', function (req, res) {
@@ -280,9 +297,7 @@ app.use(function (err, req, res, next) {
 
 // ---------- live updates ----------
 
-io.on('connection', function (socket) {
-  socket.emit('state', st());
-});
+// No full state is pushed over sockets. Pages hear 'changed' and reload what they are allowed to see.
 
 db.init().then(function () {
   server.listen(PORT, function () {

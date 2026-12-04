@@ -238,5 +238,5 @@
 
   window.addEventListener('sqr:error', function (e) { toast('Error', e.detail); });
   window.addEventListener('sqr:change', render);
-  SQRAuth.gate(app, function () { authed = true; render(); });
+  SQRAuth.gate(app, function () { authed = true; S.load(); render(); });
 })();
