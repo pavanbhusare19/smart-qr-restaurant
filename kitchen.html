@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kitchen Display</title>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <main class="app wide">
+    <div class="topbar">
+      <div class="brand"><div class="brand-mark">🍳</div><div>Kitchen Display</div></div>
+      <div class="row" style="gap:12px"><span class="live">Live</span><span class="muted" id="served"></span></div>
+    </div>
+    <div class="kds-cols" id="board"></div>
+    <p class="muted" style="margin-top:14px">Tickets arrive from the customer page in real time (same browser). Orders over 15 minutes turn red.</p>
+  </main>
+  <script src="js/store.js"></script>
+  <script src="js/kitchen.js"></script>
+</body>
+</html>
