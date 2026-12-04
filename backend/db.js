@@ -1,13 +1,15 @@
 /*
- * Simple JSON-file storage for the prototype.
- * The whole state lives in memory and is written to data/db.json after every change
- * (written to a temp file first, then renamed, so a crash cannot leave half a file).
- * Swap this module for SQLite or PostgreSQL later without touching server.js routes.
+ * Storage for the restaurant state.
+ *  - DATABASE_URL set: the whole state is kept as one JSONB document in PostgreSQL
+ *    (table app_state, row id = 1). Saves are queued, so the latest state always wins.
+ *  - DATABASE_URL not set: the state is kept in backend/data/db.json (local development).
+ * Later, the state can be split into proper tables without changing server.js routes.
  */
 const fs = require('fs');
 const path = require('path');
 
 const FILE = process.env.DATA_FILE || path.join(__dirname, 'data', 'db.json');
+const DB_URL = process.env.DATABASE_URL || '';
 
 function seed() {
   return {
@@ -33,27 +35,58 @@ function seed() {
   };
 }
 
-function readFile() {
-  try {
-    return JSON.parse(fs.readFileSync(FILE, 'utf8'));
-  } catch (e) {
-    return null; // missing or corrupt: start fresh
-  }
-}
+let state = null;
+let pool = null;
+let chain = Promise.resolve();   // saves run one after another
 
-function persist() {
+function writeFile() {
   fs.mkdirSync(path.dirname(FILE), { recursive: true });
   const tmp = FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
   fs.renameSync(tmp, FILE);
 }
 
-let state = readFile() || seed();
-persist();
+function writeDb() {
+  return pool.query('UPDATE app_state SET data = $1::jsonb, updated_at = now() WHERE id = 1', [JSON.stringify(state)]);
+}
+
+async function init() {
+  if (DB_URL) {
+    const { Pool } = require('pg');
+    const local = /localhost|127\.0\.0\.1/.test(DB_URL);
+    pool = new Pool({ connectionString: DB_URL, ssl: local ? false : { rejectUnauthorized: false } });
+    await pool.query('CREATE TABLE IF NOT EXISTS app_state (id INT PRIMARY KEY, data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())');
+    const r = await pool.query('SELECT data FROM app_state WHERE id = 1');
+    if (r.rows.length) {
+      state = r.rows[0].data;
+    } else {
+      state = seed();
+      await pool.query('INSERT INTO app_state (id, data) VALUES (1, $1::jsonb)', [JSON.stringify(state)]);
+    }
+    console.log('Storage: PostgreSQL');
+  } else {
+    try {
+      state = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+    } catch (e) {
+      state = seed();
+    }
+    writeFile();
+    console.log('Storage: JSON file at ' + FILE);
+  }
+}
+
+// Queue a save. Each save writes the state as it is when it runs, so the newest state is stored last.
+function save() {
+  chain = chain.catch(function () { /* keep the queue alive after a failed write */ }).then(function () {
+    return pool ? writeDb() : Promise.resolve(writeFile());
+  });
+  return chain;
+}
 
 module.exports = {
+  init: init,
   get: function () { return state; },
-  save: persist,
-  reset: function () { state = seed(); persist(); return state; },
+  save: save,
+  reset: function () { state = seed(); return save(); },
   newId: function () { state.nextId += 1; return state.nextId; }
 };

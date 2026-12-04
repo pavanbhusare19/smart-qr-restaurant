@@ -83,9 +83,13 @@ function pad(n) { return String(n).padStart(2, '0'); }
 
 // Save, then send the full state to every connected page.
 function commit(res, body) {
-  db.save();
-  io.emit('state', st());
-  res.json(body === undefined ? { ok: true } : body);
+  return db.save().then(function () {
+    io.emit('state', st());
+    res.json(body === undefined ? { ok: true } : body);
+  }).catch(function (err) {
+    console.error('Save failed:', err.message);
+    res.status(500).json({ error: 'Could not save. Please try again.' });
+  });
 }
 
 // ---------- frontend pages (explicit list, so data/ is never served) ----------
@@ -280,6 +284,11 @@ io.on('connection', function (socket) {
   socket.emit('state', st());
 });
 
-server.listen(PORT, function () {
-  console.log('Smart QR restaurant running at http://localhost:' + PORT);
+db.init().then(function () {
+  server.listen(PORT, function () {
+    console.log('Smart QR restaurant running at http://localhost:' + PORT);
+  });
+}).catch(function (err) {
+  console.error('Could not start: ' + err.message);
+  process.exit(1);
 });

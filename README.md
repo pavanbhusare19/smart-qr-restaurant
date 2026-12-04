@@ -71,6 +71,17 @@ Main endpoints:
 | `DELETE /api/alerts/:id` | Dismiss an alert |
 | `POST /api/admin/reset` | Restore sample data (demo only) |
 
+## Database (PostgreSQL)
+
+- **Without `DATABASE_URL`:** data is saved in `backend/data/db.json`. Fine for local testing.
+- **With `DATABASE_URL`:** data is saved in PostgreSQL. The table `app_state` is created automatically on the first start. Data survives restarts.
+
+Example for local PostgreSQL:
+
+```
+DATABASE_URL=postgres://postgres:password@localhost:5432/smartqr
+```
+
 ## Deploy on Render
 
 1. Push this repo to GitHub (already done).
@@ -81,13 +92,12 @@ Main endpoints:
 
 **Set the staff password.** In the Render service, open **Environment → Add Environment Variable**. Set the key to `OWNER_PASSWORD` and the value to the password you want staff to use. Save. Render restarts the service with it. Without this variable, the password is a random one printed in the Render logs.
 
-Note: on Render's free plan the disk is erased when the service restarts, so orders are lost. Use a paid plan with a persistent disk, or move storage to a database (next step below).
+**Connect the database.** Create a free PostgreSQL database (for example on Neon at https://neon.tech). Copy its connection string. In Render's **Environment**, add `DATABASE_URL` with that string. Without it, the data is lost whenever Render restarts the service.
 
 ## Not built yet
 
 - **Individual staff accounts.** Login uses one shared password (`OWNER_PASSWORD`). Separate logins and roles for each staff member come later.
 - **Real payments.** "Online" is marked paid immediately. Plan: Razorpay or UPI.
 - **WhatsApp.** Alerts show in the dashboard only. Plan: WhatsApp Business API.
-- **Database.** Data is in a JSON file. Plan: PostgreSQL (for example Neon or Supabase).
 - **Staff count** is a fixed sample value (12).
 - **QR images** load qrcodejs from cdnjs. If that fails, each table still shows a copyable link.
