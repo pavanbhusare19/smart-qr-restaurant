@@ -233,6 +233,7 @@
     S.updateMenuItem(id, patch);
   });
 
+  window.addEventListener('sqr:error', function (e) { toast('Error', e.detail); });
   window.addEventListener('sqr:change', render);
   render();
 })();

@@ -17,6 +17,7 @@
   var payOpen = false;
   var review = { stars: 0, text: '', sent: false };
   var copied = false;
+  var placing = false;
 
   function readLastOrder() {
     try { return JSON.parse(localStorage.getItem('sqr:last:' + table)) || null; } catch (e) { return null; }
@@ -277,12 +278,16 @@
     if (a === 'dec') { var d = t.getAttribute('data-id'); cart[d] = (cart[d] || 0) - 1; if (cart[d] <= 0) delete cart[d]; return render(); }
     if (a === 'place') {
       var items = cartItems();
-      if (!items.length) return;
-      var order = S.placeOrder(table, items);
-      lastOrderId = order.id; writeLastOrder(order.id);
-      cart = {};
-      toast('Kitchen', 'Order #' + order.id + ' sent to the kitchen');
-      return go('status');
+      if (!items.length || placing) return;
+      placing = true;
+      return S.placeOrder(table, items).then(function (order) {
+        placing = false;
+        if (!order) return;   // error already shown via sqr:error
+        lastOrderId = order.id; writeLastOrder(order.id);
+        cart = {};
+        toast('Kitchen', 'Order #' + order.id + ' sent to the kitchen');
+        go('status');
+      });
     }
     if (a === 'waiter') { S.request(table, 'waiter'); return; }
     if (a === 'copy') {
@@ -295,17 +300,20 @@
     if (a === 'pay:close') { if (e.target === t) { payOpen = false; render(); } return; }
     if (a === 'pay:method') {
       var m = t.getAttribute('data-m');
-      S.openOrdersFor(table).forEach(function (o) { S.setPayment(o.id, m); });
-      if (m !== 'online') S.request(table, 'bill');
-      payOpen = false;
-      toast('Bill', m === 'online' ? 'Payment received. Thank you!' : 'Bill requested. Staff will confirm.');
-      return render();
+      return S.payTable(table, m).then(function (res) {
+        if (!res) return;
+        payOpen = false;
+        toast('Bill', m === 'online' ? 'Payment received. Thank you!' : 'Bill requested. Staff will confirm.');
+        render();
+      });
     }
     if (a === 'stars') { review.stars = Number(t.getAttribute('data-n')); return render(); }
     if (a === 'review:send') {
-      S.addReview(table, review.stars, review.text.trim());
-      review.sent = true;
-      return render();
+      return S.addReview(table, review.stars, review.text.trim()).then(function (rv) {
+        if (!rv) return;
+        review.sent = true;
+        render();
+      });
     }
   });
 
@@ -314,6 +322,7 @@
     if (view === 'review' && review.sent) return render();
     render();
   });
+  window.addEventListener('sqr:error', function (e) { toast('Error', e.detail); });
   setInterval(tick, 1000);
 
   render();

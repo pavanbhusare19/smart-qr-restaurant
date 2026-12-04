@@ -1,74 +1,83 @@
-# Smart QR Restaurant (prototype)
+# Smart QR Restaurant
 
-A clickable prototype of the QR-based restaurant ordering system shown in the reel: guests scan a table QR code, order and pay from their phone, and the kitchen and owner see everything live.
+QR table ordering for a restaurant: guests order and pay from their phone, the kitchen sees tickets live, and the owner manages menu, orders and sales.
 
-It is plain HTML, CSS and JavaScript with no build step. Sample data (menu, prices in INR, tables, WiFi) is placeholder content.
+Frontend is plain HTML, CSS and JavaScript. Backend is Node.js with Express and Socket.IO.
 
-## Run it
+## Run locally
+
+Requirement: Node.js 18 or newer.
 
 ```bash
-cd smart-qr-restaurant
-python3 -m http.server 8000
+cd backend
+npm install
+npm start
 ```
 
-Then open the home page, which links to all three pages (one link to share):
+Then open http://localhost:3000 (home page). It has links to:
 
-- Home: http://localhost:8000/
+- Customer ordering: http://localhost:3000/order.html?table=5
+- Kitchen display: http://localhost:3000/kitchen.html
+- Owner dashboard: http://localhost:3000/dashboard.html
 
-Or open the pages directly:
+Open them in different windows or browsers to see the live sync. Orders placed on a phone show on the kitchen screen at once.
 
-- Customer (table 5): http://localhost:8000/order.html?table=5
-- Kitchen display: http://localhost:8000/kitchen.html
-- Owner dashboard: http://localhost:8000/dashboard.html
-
-Open the three in separate tabs of the same browser. Placing an order on the customer page appears on the kitchen board at once and on the dashboard alerts. Moving a ticket to "Served" updates the customer's status steps.
-
-## What each reel feature maps to
-
-| Reel feature | Where it lives |
-| --- | --- |
-| Scan to Order (table QR) | `dashboard.html` → Tables & QR; guests open `order.html?table=N` |
-| Digital menu with categories | `order.html` → Menu (`js/customer.js`, `menu` in `js/store.js`) |
-| Order from your table, cart, confirmation | `order.html` → Cart, Order Confirmed, status steps |
-| Request Waiter (Waiting → Late timer) | `order.html` → Services; owner sees it under Open requests |
-| Free WiFi with copy password | `order.html` → Services |
-| Request Bill, Bill view | `order.html` → Bill |
-| Payments: Online, Cash at Table, Pay at Counter | `order.html` → Pay bill sheet; owner marks cash/counter as paid |
-| Kitchen display (New / Preparing / Ready) | `kitchen.html`, `js/kitchen.js` |
-| Owner dashboard (orders, tables, staff, menu items) | `dashboard.html` → Overview |
-| Menu & prices, availability | `dashboard.html` → Menu & Prices |
-| Low-stock alert | Stock at or below 4 raises an alert (`LOW_STOCK` in `js/store.js`) |
-| WhatsApp notifications | Alerts panel and toasts. **Mock only, nothing is sent** |
-| Daily Sales Report | `dashboard.html` → Sales, with CSV download |
-| Reviews, 5-star "Review on Google" | `order.html` → Review; owner sees reviews on Overview |
-
-## What is mocked or simplified
-
-- **Payments.** "Online Payment" marks the bill paid immediately. No gateway is involved.
-- **WhatsApp.** Alerts are shown in the dashboard only. No messages are sent.
-- **QR images.** `dashboard.html` loads qrcodejs from cdnjs. If that script can't load, each table still shows a working link you can copy or open. This QR library version was not tested here, because the build sandbox could not reach cdnjs.
-- **Staff count.** The "Staff on shift" tile is a fixed sample value (12).
-- **Storage.** State is kept in the browser's `localStorage` under `sqr:v1`. It is shared between tabs of one browser, not between devices. Use "Reset demo" on the dashboard to restore the sample data.
-- **Auth.** None. Anyone with the dashboard URL can change prices and orders.
-
-## Taking it further
-
-1. Move state to a backend (for example Node + a database) with WebSocket or server-sent events, so kitchen, dashboard and guest phones sync across devices.
-2. Add staff logins and roles (waiter, kitchen, owner).
-3. Connect a payment gateway for online payments and a WhatsApp Business API provider for real notifications.
-4. Generate printable table QR codes and a per-restaurant guest URL.
-5. Add modifiers, allergens and a proper tax setup per region.
-
-## Files
+## Project layout
 
 ```
-index.html          home page with links to the three pages (share this one link)
-order.html          customer ordering page (opened from table QR)
+index.html          home page with links to the three pages
+order.html          customer ordering (opened from the table QR code)
 kitchen.html        kitchen display
 dashboard.html      owner dashboard
 css/styles.css      shared styles
-js/store.js         shared data layer (menu, orders, requests, reviews, alerts)
+js/store.js         data layer: reads state, calls the API, listens for live updates
 js/customer.js      customer page logic
 js/kitchen.js       kitchen display logic
 js/dashboard.js     owner dashboard logic
+backend/
+  server.js         Express routes, Socket.IO, serves the pages
+  db.js             JSON-file storage (writes backend/data/db.json)
+  package.json
 ```
+
+## How it works
+
+- Every change goes to the server through REST calls under `/api`.
+- After each change the server sends the full state to all connected pages through Socket.IO. A 10-second poll is the fallback.
+- Stock is checked and reduced when an order is placed. Stock at or below 4 raises a low-stock alert.
+- Tax is 5%. Prices are stored in rupees.
+
+Main endpoints:
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /api/state` | Full state (menu, orders, requests, reviews, alerts) |
+| `POST /api/orders` | Place an order from a cart |
+| `PATCH /api/orders/:id` | Change status: new, preparing, ready, served |
+| `POST /api/orders/:id/paid` | Mark one order as paid |
+| `POST /api/tables/:table/pay` | Customer pays the table's open bill (online, cash or counter) |
+| `POST /api/requests` | Waiter or bill request |
+| `PATCH /api/requests/:id` | Mark a request done |
+| `POST /api/reviews` | Submit a review |
+| `PATCH /api/menu/:id` | Change price, stock or availability |
+| `DELETE /api/alerts/:id` | Dismiss an alert |
+| `POST /api/admin/reset` | Restore sample data (demo only) |
+
+## Deploy on Render
+
+1. Push this repo to GitHub (already done).
+2. Go to https://render.com, sign in with GitHub, and choose **New → Web Service**.
+3. Pick this repository.
+4. Set **Root Directory** to `backend`, **Build Command** to `npm install`, and **Start Command** to `npm start`.
+5. Create the service. Render gives you a public link. That one link serves the home page, the customer page, the kitchen and the dashboard.
+
+Note: on Render's free plan the disk is erased when the service restarts, so orders are lost. Use a paid plan with a persistent disk, or move storage to a database (next step below).
+
+## Not built yet
+
+- **Owner login.** Anyone with the dashboard link can change prices and orders. Also the reset endpoint is open. Remove it or protect it before going live.
+- **Real payments.** "Online" is marked paid immediately. Plan: Razorpay or UPI.
+- **WhatsApp.** Alerts show in the dashboard only. Plan: WhatsApp Business API.
+- **Database.** Data is in a JSON file. Plan: PostgreSQL (for example Neon or Supabase).
+- **Staff count** is a fixed sample value (12).
+- **QR images** load qrcodejs from cdnjs. If that fails, each table still shows a copyable link.

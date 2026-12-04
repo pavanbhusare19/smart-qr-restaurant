@@ -67,6 +67,7 @@
     S.setOrderStatus(Number(btn.getAttribute('data-id')), btn.getAttribute('data-next'));
   });
 
+  window.addEventListener('sqr:error', function (e) { alert(e.detail); });
   window.addEventListener('sqr:change', render);
   setInterval(tick, 1000);
   render();

@@ -1,0 +1,224 @@
+/*
+ * Smart QR restaurant backend.
+ *  - Serves the four frontend pages and their CSS/JS (only those folders, not data/).
+ *  - REST API under /api for menu, orders, payments, service requests, reviews and alerts.
+ *  - Socket.IO pushes the full state to every open page after each change, so
+ *    the kitchen, dashboard and customer phones stay in sync.
+ */
+const express = require('express');
+const http = require('http');
+const path = require('path');
+const { Server } = require('socket.io');
+const db = require('./db');
+
+const ROOT = path.join(__dirname, '..');        // repo root with the HTML/CSS/JS
+const PORT = process.env.PORT || 3000;
+const TAX_RATE = 0.05;
+const LOW_STOCK = 4;
+const PAYMENTS = ['online', 'cash', 'counter'];
+const STATUSES = ['new', 'preparing', 'ready', 'served'];
+
+const app = express();
+app.use(express.json({ limit: '100kb' }));
+
+const server = http.createServer(app);
+const io = new Server(server);
+
+// ---------- helpers ----------
+
+function st() { return db.get(); }
+
+function intIn(v, min, max) {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= min && n <= max ? n : null;
+}
+
+function bad(res, msg) { return res.status(400).json({ error: msg }); }
+
+function totals(items) {
+  const subtotal = items.reduce(function (s, it) { return s + it.price * it.qty; }, 0);
+  const tax = Math.round(subtotal * TAX_RATE);
+  return { subtotal: subtotal, tax: tax, total: subtotal + tax };
+}
+
+function pushAlert(kind, text) {
+  st().alerts.unshift({ id: db.newId(), kind: kind, text: text, at: Date.now() });
+  st().alerts = st().alerts.slice(0, 20);
+}
+
+function pad(n) { return String(n).padStart(2, '0'); }
+
+// Save, then send the full state to every connected page.
+function commit(res, body) {
+  db.save();
+  io.emit('state', st());
+  res.json(body === undefined ? { ok: true } : body);
+}
+
+// ---------- frontend pages (explicit list, so data/ is never served) ----------
+
+const PAGES = ['index.html', 'order.html', 'kitchen.html', 'dashboard.html'];
+PAGES.forEach(function (p) {
+  app.get('/' + p, function (req, res) { res.sendFile(path.join(ROOT, p)); });
+});
+app.get('/', function (req, res) { res.sendFile(path.join(ROOT, 'index.html')); });
+app.use('/css', express.static(path.join(ROOT, 'css')));
+app.use('/js', express.static(path.join(ROOT, 'js')));
+
+// ---------- API ----------
+
+app.get('/api/state', function (req, res) { res.json(st()); });
+
+// Create an order from a customer's cart.
+app.post('/api/orders', function (req, res) {
+  const table = intIn(req.body.table, 1, st().tables.length);
+  if (!table) return bad(res, 'Invalid table');
+  const lines = Array.isArray(req.body.items) ? req.body.items : [];
+  if (!lines.length) return bad(res, 'Cart is empty');
+
+  // Merge duplicate lines, then check every item before changing anything.
+  const wanted = {};
+  for (const l of lines) {
+    const qty = intIn(l.qty, 1, 50);
+    if (!qty || typeof l.id !== 'string') return bad(res, 'Invalid item');
+    wanted[l.id] = (wanted[l.id] || 0) + qty;
+  }
+  const items = [];
+  for (const id of Object.keys(wanted)) {
+    const m = st().menu.find(function (x) { return x.id === id; });
+    if (!m) return bad(res, 'Unknown menu item');
+    if (!m.available || m.stock < wanted[id]) return bad(res, m.name + ' is not available in that quantity');
+    items.push({ id: m.id, name: m.name, price: m.price, qty: wanted[id] });
+  }
+
+  items.forEach(function (it) {
+    const m = st().menu.find(function (x) { return x.id === it.id; });
+    m.stock -= it.qty;
+    if (m.stock <= LOW_STOCK) pushAlert('lowstock', m.name + ': low stock, ' + m.stock + ' portions left');
+  });
+
+  const order = {
+    id: st().nextOrderNo++,
+    table: table,
+    items: items,
+    status: 'new',
+    payment: null,
+    paid: false,
+    createdAt: Date.now()
+  };
+  st().orders.unshift(order);
+  pushAlert('whatsapp', 'New order #' + order.id + ' · Table ' + pad(table) + ' · Rs ' + totals(items).total);
+  commit(res, order);
+});
+
+// Kitchen / owner moves an order through its statuses.
+app.patch('/api/orders/:id', function (req, res) {
+  const o = st().orders.find(function (x) { return x.id === Number(req.params.id); });
+  if (!o) return res.status(404).json({ error: 'Order not found' });
+  if (!STATUSES.includes(req.body.status)) return bad(res, 'Invalid status');
+  o.status = req.body.status;
+  commit(res, o);
+});
+
+// Owner marks a single order as paid (cash or counter payments).
+app.post('/api/orders/:id/paid', function (req, res) {
+  const o = st().orders.find(function (x) { return x.id === Number(req.params.id); });
+  if (!o) return res.status(404).json({ error: 'Order not found' });
+  o.paid = true;
+  commit(res, o);
+});
+
+// Customer pays the whole open bill of a table.
+app.post('/api/tables/:table/pay', function (req, res) {
+  const table = intIn(req.params.table, 1, st().tables.length);
+  const method = req.body.method;
+  if (!table) return bad(res, 'Invalid table');
+  if (!PAYMENTS.includes(method)) return bad(res, 'Invalid payment method');
+  const open = st().orders.filter(function (o) { return o.table === table && !o.paid; });
+  if (!open.length) return bad(res, 'No open bill');
+  open.forEach(function (o) {
+    o.payment = method;
+    o.paid = method === 'online'; // online is marked paid at once (mock gateway)
+  });
+  if (method !== 'online') {
+    st().requests.unshift({ id: db.newId(), table: table, type: 'bill', createdAt: Date.now(), done: false });
+    pushAlert('whatsapp', 'Bill requested · Table ' + pad(table));
+  }
+  commit(res, { paid: method === 'online', orders: open.length });
+});
+
+// Waiter or bill request.
+app.post('/api/requests', function (req, res) {
+  const table = intIn(req.body.table, 1, st().tables.length);
+  if (!table) return bad(res, 'Invalid table');
+  if (!['waiter', 'bill'].includes(req.body.type)) return bad(res, 'Invalid request type');
+  const r = { id: db.newId(), table: table, type: req.body.type, createdAt: Date.now(), done: false };
+  st().requests.unshift(r);
+  pushAlert('whatsapp', (req.body.type === 'bill' ? 'Bill' : 'Waiter') + ' requested · Table ' + pad(table));
+  commit(res, r);
+});
+
+app.patch('/api/requests/:id', function (req, res) {
+  const r = st().requests.find(function (x) { return x.id === Number(req.params.id); });
+  if (!r) return res.status(404).json({ error: 'Request not found' });
+  r.done = true;
+  commit(res, r);
+});
+
+app.post('/api/reviews', function (req, res) {
+  const table = intIn(req.body.table, 1, st().tables.length);
+  const stars = intIn(req.body.stars, 1, 5);
+  if (!table || !stars) return bad(res, 'Invalid review');
+  const text = String(req.body.text || '').trim().slice(0, 500);
+  const rv = { id: db.newId(), table: table, stars: stars, text: text, at: Date.now() };
+  st().reviews.unshift(rv);
+  commit(res, rv);
+});
+
+// Owner edits price, stock or availability.
+app.patch('/api/menu/:id', function (req, res) {
+  const m = st().menu.find(function (x) { return x.id === req.params.id; });
+  if (!m) return res.status(404).json({ error: 'Menu item not found' });
+  const b = req.body;
+  if (b.price !== undefined) {
+    const v = intIn(b.price, 0, 100000);
+    if (v === null) return bad(res, 'Invalid price');
+    m.price = v;
+  }
+  if (b.stock !== undefined) {
+    const v = intIn(b.stock, 0, 9999);
+    if (v === null) return bad(res, 'Invalid stock');
+    m.stock = v;
+  }
+  if (b.available !== undefined) {
+    if (typeof b.available !== 'boolean') return bad(res, 'Invalid availability');
+    m.available = b.available;
+  }
+  commit(res, m);
+});
+
+app.delete('/api/alerts/:id', function (req, res) {
+  st().alerts = st().alerts.filter(function (a) { return a.id !== Number(req.params.id); });
+  commit(res);
+});
+
+// Demo only: restore sample data. Remove or protect this before going live.
+app.post('/api/admin/reset', function (req, res) {
+  db.reset();
+  commit(res);
+});
+
+// JSON error handler (e.g. malformed JSON body).
+app.use(function (err, req, res, next) {
+  res.status(err.status || 500).json({ error: err.type === 'entity.parse.failed' ? 'Bad JSON' : 'Server error' });
+});
+
+// ---------- live updates ----------
+
+io.on('connection', function (socket) {
+  socket.emit('state', st());
+});
+
+server.listen(PORT, function () {
+  console.log('Smart QR restaurant running at http://localhost:' + PORT);
+});
